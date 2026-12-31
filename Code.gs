@@ -76,10 +76,11 @@ function sourceSheet_(source) {
   if (!sheet) throw new Error('Tab '+source.type+' tidak ditemui (gid '+source.gid+').');
   return sheet;
 }
-function header_(v) { return String(v || '').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim(); }
+function header_(v) { return String(v || '').normalize('NFKC').replace(/[\u200B-\u200D\u2060\uFEFF]/g,'').toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim(); }
 function columns_(row) {
   const h=row.map(header_);
-  const find=(names)=>h.findIndex(v=>names.indexOf(v)>=0);
+  // Names are listed in order of preference, whatever the column order in the sheet.
+  const find=names=>{ for (const n of names) { const i=h.indexOf(n); if (i>=0) return i; } return -1; };
   return {
     id:find(['ID REKOD','ID','REPORT ID']),
     name:find(['NAMA MURID','NAMA PELAJAR','NAMA KAMAR','NAMA','NAMA PENUH']),
@@ -93,8 +94,20 @@ function columns_(row) {
     details:find(['BUTIRAN KEJADIAN','BUTIRAN PARCEL','CATATAN','CATATAN DEMERIT','KATEGORI']),
     points:find(['MATA DITOLAK','MATA','MATA DEMERIT']),
     claimedAt:find(['TARIKH DAN MASA DITERIMA','TARIKH MASA DITERIMA','TARIKH DITERIMA']),
-    applied:find(['DEMERIT SELESAI','DEMERIT SELESAI?'])
+    applied:find(['DEMERIT SELESAI'])
   };
+}
+function headerIndex_(rows) {
+  return rows.slice(0,15).findIndex(row=>{ const c=columns_(row); return c.name>=0 && c.date>=0; });
+}
+// Describes a heading mismatch without exposing cell contents, which may be student names.
+function headerProblem_(source,sheet) {
+  const matches=sheet.getParent().getSheets().filter(s=>{
+    const cols=s.getLastColumn(), rows=s.getLastRow();
+    return cols && rows && headerIndex_(s.getRange(1,1,Math.min(15,rows),cols).getValues())>=0;
+  }).map(s=>'"'+s.getName()+'" (gid '+s.getSheetId()+')');
+  return source.type.toUpperCase()+': tajuk lajur nama dan tarikh tidak ditemui dalam tab "'+sheet.getName()+'" (gid '+source.gid+'). '+
+    (matches.length ? 'Tajuk yang sepadan ada dalam tab '+matches.join(', ')+'.' : 'Tiada tab lain dengan tajuk yang sepadan.');
 }
 function sourceDate_(v) {
   if (v instanceof Date && !isNaN(v.getTime())) return Utilities.formatDate(v,'Asia/Kuala_Lumpur','yyyy-MM-dd');
@@ -122,19 +135,18 @@ function houseFor_(value) {
 }
 function readSources_() {
   let result=[];
+  const problems=[];
   RUMAH_SOURCES_.forEach(source=>{
-    let values;
-    try { values=sourceSheet_(source).getDataRange().getValues(); }
-    catch(e) { throw new Error('Tidak dapat membaca '+source.type+'. Semak akses dan gid. '+e.message); }
-    let index=-1, col;
-    for(let i=0;i<Math.min(15,values.length);i++) {
-      const c=columns_(values[i]);
-      if(c.name>=0 && c.date>=0) { index=i; col=c; break; }
-    }
+    let values, sheet;
+    try { sheet=sourceSheet_(source); values=sheet.getDataRange().getValues(); }
+    catch(e) { problems.push(source.type.toUpperCase()+': tidak dapat dibaca. Semak akses dan gid. '+e.message); return; }
+    const index=headerIndex_(values);
     if(index<0) {
       if(values.length<=1 && !values[0].some(String)) return;
-      throw new Error('Tajuk lajur '+source.type+' tidak dikenali. Jalankan inspectRumahSources.');
+      problems.push(headerProblem_(source,sheet));
+      return;
     }
+    const col=columns_(values[index]);
     const seen={};
     values.slice(index+1).forEach(row=>{
       const get=k=>col[k]>=0 ? row[col[k]] : '';
@@ -163,13 +175,16 @@ function readSources_() {
       });
     });
   });
+  if(problems.length) throw new Error(problems.join(' '));
   return result;
 }
 function inspectRumahSources() {
   RUMAH_SOURCES_.forEach(source=>{
-    const sheet=sourceSheet_(source);
-    const rows=sheet.getRange(1,1,Math.min(15,Math.max(1,sheet.getLastRow())),Math.max(1,sheet.getLastColumn())).getDisplayValues();
-    const header=rows.find(row=>{const c=columns_(row);return c.name>=0 && c.date>=0;});
-    console.log(source.type+' | '+sheet.getName()+' | '+(header ? header.join(' | ') : 'Tajuk tidak dikenali'));
+    try {
+      const sheet=sourceSheet_(source);
+      const rows=sheet.getRange(1,1,Math.min(15,Math.max(1,sheet.getLastRow())),Math.max(1,sheet.getLastColumn())).getDisplayValues();
+      const index=headerIndex_(rows);
+      console.log(index>=0 ? source.type.toUpperCase()+': OK | tab "'+sheet.getName()+'" | baris '+(index+1)+' | '+rows[index].join(' | ') : headerProblem_(source,sheet));
+    } catch(e) { console.log(source.type.toUpperCase()+': '+e.message); }
   });
 }
